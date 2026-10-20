@@ -1,0 +1,5 @@
+# Optional extra pip packages for this repo. Listed here they are installed
+# automatically by the grading notebook (after the repo is cloned).
+# One package per line. Leave the file empty (or omit it) if the base packages
+# are enough:  numpy opencv-python scikit-learn joblib openpyxl xgboost
+# lightgbm catboost  are already provided by the grader.
