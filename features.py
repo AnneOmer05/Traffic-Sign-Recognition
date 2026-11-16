@@ -9,8 +9,8 @@ Pipeline per image (all classical, deterministic):
 import cv2
 import numpy as np
 
-SIZE = 40
-CELLS = 8
+SIZE = 48
+CELLS = 10
 cv2.setNumThreads(1)  # deterministic, avoids oversubscription
 
 
@@ -21,10 +21,9 @@ def resize(im, s=SIZE):
     return cv2.resize(im, (s, s), interpolation=inter)
 
 # CLAHE -> Contrast Limited Adaptive Histogram Equalization
-def clahe_lab(im):
-    # Convert to Lab, apply CLAHE on the L channel, convert back to BGR
+def clahe_lab(im, clip=2.0, tiles=4):
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB)
-    lab[..., 0] = cv2.createCLAHE(2.0, (4, 4)).apply(lab[..., 0])
+    lab[..., 0] = cv2.createCLAHE(clip, (tiles, tiles)).apply(lab[..., 0])
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 # HOG -> Histogram of Oriented Gradients
@@ -72,23 +71,43 @@ def colour(im, grid=4):
     hh /= max(hh.sum(), 1)
     return np.concatenate(out + [hh, [mk.mean() for mk in masks]])
 
+def ring_colour(im, bins=(0.0, 0.35, 0.7, 0.9, 1.01)):
+    """Red / white / dark fraction in 4 concentric zones (centre to edge): 12 numbers."""
+    s = im.shape[0]
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    H, Sa, V = [hsv[..., i].astype(np.int32) for i in range(3)]
+    V = np.clip(V * (200.0 / max(np.percentile(V, 90), 1.0)), 0, 255)   # brightness-normalised
+    yy, xx = np.mgrid[:s, :s]
+    rr = np.hypot(yy - (s - 1) / 2, xx - (s - 1) / 2) / (s / 2)
+    red = (Sa > 70) & ((H < 10) | (H > 165))
+    white = (Sa < 50) & (V > 150)
+    dark = V < 60
+    out = []
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        zone = (rr >= lo) & (rr < hi)
+        n = max(zone.sum(), 1)
+        out += [red[zone].sum() / n, white[zone].sum() / n, dark[zone].sum() / n]
+    return np.array(out, np.float32)
+
+
 # Digit HOG: HOG of the central crop where the digits (20 / 30) live, at higher resolution
 def digit_hog(im, s=48):
     """HOG of the central crop where the digits (20 / 30) live, at higher resolution."""
     h, w = im.shape[:2]
     crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
     r = clahe_lab(resize(crop, s))
-    return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=8)
+    return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=6)
 
 # Extract features from a single image
 def extract(im):
     """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG]."""
-    r = clahe_lab(resize(im))
-    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r)])
+    # r = clahe_lab(resize(im), clip=12.0, tiles=4)
+    r=resize(im)
+    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r),ring_colour(r)])
     return np.concatenate([g, digit_hog(im)]).astype(np.float32)
 
 # Global feature vector length: 49 HOG + 4x4x4 colour + 18 hue histogram + 4 mask means = 1764 + 86 = 1850
-N_GLOBAL = 49 * 4 * 9 + (4 * 16 + 18 + 4)   # = 1764 + 86
+N_GLOBAL = (CELLS-1)**2  * 4 * 9 + (4 * 16 + 18 + 4)   + 12 # = 1764 + 86
 
 def read_image(path):
     """Robust reader: returns 3-channel uint8 BGR or None (never raises)."""
