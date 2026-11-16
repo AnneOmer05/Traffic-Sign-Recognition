@@ -5,12 +5,13 @@ Pipeline per image (all classical, deterministic):
             -> CLAHE on the L channel of Lab (illumination normalisation)
             -> HOG on grey (hand-written, NumPy only: no dependency on OpenCV's HOG)
             -> colour descriptor in HSV (red / blue / white / dark masks on a 4x4 grid + hue histogram)
+            -> inner-disc redness/darkness descriptor (separates class 1 '30' from class 2 'No Heavy Trucks')
 """
 import cv2
 import numpy as np
 
-SIZE = 40
-CELLS = 8
+SIZE = 48
+CELLS = 10
 cv2.setNumThreads(1)  # deterministic, avoids oversubscription
 
 
@@ -21,6 +22,8 @@ def resize(im, s=SIZE):
     return cv2.resize(im, (s, s), interpolation=inter)
 
 # CLAHE -> Contrast Limited Adaptive Histogram Equalization
+
+
 def clahe_lab(im):
     # Convert to Lab, apply CLAHE on the L channel, convert back to BGR
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB)
@@ -28,6 +31,8 @@ def clahe_lab(im):
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 # HOG -> Histogram of Oriented Gradients
+
+
 def hog(gray, cells=CELLS, nb=9):
     g = gray.astype(np.float32)
     gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=1)
@@ -57,6 +62,8 @@ def hog(gray, cells=CELLS, nb=9):
     return np.concatenate(out)
 
 # Colour descriptor: 4x4 grid of red / blue / white / dark masks + hue histogram
+
+
 def colour(im, grid=4):
     s = im.shape[0]
     hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
@@ -67,12 +74,15 @@ def colour(im, grid=4):
              (Sa < 50) & (V > 150),                 # white
              V < 60)                                # dark
     cs = s // grid  # cell size
-    out = [mk[:cs * grid, :cs * grid].reshape(grid, cs, grid, cs).mean((1, 3)).ravel() for mk in masks]
+    out = [mk[:cs * grid, :cs *
+              grid].reshape(grid, cs, grid, cs).mean((1, 3)).ravel() for mk in masks]
     hh = np.bincount((H[m] // 10).clip(0, 17), minlength=18).astype(np.float32)
     hh /= max(hh.sum(), 1)
     return np.concatenate(out + [hh, [mk.mean() for mk in masks]])
 
 # Digit HOG: HOG of the central crop where the digits (20 / 30) live, at higher resolution
+
+
 def digit_hog(im, s=48):
     """HOG of the central crop where the digits (20 / 30) live, at higher resolution."""
     h, w = im.shape[:2]
@@ -80,15 +90,67 @@ def digit_hog(im, s=48):
     r = clahe_lab(resize(crop, s))
     return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=8)
 
+
+# ---------------------------------------------------------------------------------------------
+# Inner-disc descriptor for class 1 (Speed Limit 30) vs class 2 (No Heavy Trucks).
+# Both signs have the same red ring; they differ INSIDE it: "30" = black strokes only, symmetric left/right;
+# "no heavy trucks" = a RED truck on the left + a BLACK car on the right. The fixed-threshold colour masks in
+# colour() fail on dark class-2 images (red fraction ~0.001), so everything here is brightness-invariant:
+# redness = (R - (G+B)/2) / (R+G+B)  (a ratio, so a global darkening cancels) and "dark" is relative to the
+# disc's own white level instead of an absolute V < 60.
+# ---------------------------------------------------------------------------------------------
+NDISC = 23
+
+
+def disc_block(im, grid=3):
+    """im: HxWx3 uint8 BGR -> float32 vector of length NDISC (inner-disc redness / darkness grid + ring redness)."""
+    r = clahe_lab(resize(im)).astype(np.float32)
+    s = r.shape[0]
+    B, G, R = r[..., 0], r[..., 1], r[..., 2]
+    tot = R + G + B + 1.0
+    red = (R - 0.5 * (G + B)) / tot
+    L = tot / 3.0
+    yy, xx = np.mgrid[:s, :s]
+    c = (s - 1) / 2.0
+    rad = np.hypot(yy - c, xx - c) / (s / 2.0)
+    inner = rad < 0.65                      # inside the ring
+    ring = (rad > 0.80) & (rad < 0.97)      # the red ring itself
+    # the disc's own "white" level (robust to the pictogram)
+    white = np.percentile(L[inner], 90)
+    dark = (L < 0.55 * white).astype(np.float32)
+    lo = int(round(0.19 * s))
+    hi = s - lo
+    cs = (hi - lo) // grid
+    out = []
+    for m in (red, dark):
+        for i in range(grid):
+            for j in range(grid):
+                sl = (slice(lo + i * cs, lo + (i + 1) * cs),
+                      slice(lo + j * cs, lo + (j + 1) * cs))
+                w = inner[sl]
+                out.append(float((m[sl] * w).sum() / max(w.sum(), 1)))
+    out.append(float(red[ring].mean()))
+    out.append(float(red[inner].mean()))
+    out.append(float(dark[inner].mean()))
+    left, right = inner & (xx < c), inner & (xx >= c)
+    out.append(float(dark[left].mean() - dark[right].mean()))
+    out.append(float(red[left].mean() - red[right].mean()))
+    return np.asarray(out, np.float32)
+
+
 # Extract features from a single image
 def extract(im):
-    """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG]."""
+    """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG | disc_block]."""
     r = clahe_lab(resize(im))
     g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r)])
-    return np.concatenate([g, digit_hog(im)]).astype(np.float32)
+    return np.concatenate([g, digit_hog(im), disc_block(im)]).astype(np.float32)
 
-# Global feature vector length: 49 HOG + 4x4x4 colour + 18 hue histogram + 4 mask means = 1764 + 86 = 1850
-N_GLOBAL = 49 * 4 * 9 + (4 * 16 + 18 + 4)   # = 1764 + 86
+
+# Global feature vector length: (CELLS-1)^2 * 4 * 9 HOG + (4*16+18+4) colour = 81*36 + 86 = 3002
+N_GLOBAL = (CELLS - 1) ** 2 * 4 * 9 + (4 * 16 + 18 + 4)   # = 2916 + 86 = 3002
+# = 1764 (digit_hog uses cells=8)
+N_DIGIT = 49 * 4 * 9
+
 
 def read_image(path):
     """Robust reader: returns 3-channel uint8 BGR or None (never raises)."""
