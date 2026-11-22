@@ -11,6 +11,7 @@ import numpy as np
 
 SIZE = 48
 CELLS = 10
+HOG_EPS_FRAC = 0.1
 cv2.setNumThreads(1)  # deterministic, avoids oversubscription
 
 
@@ -47,12 +48,16 @@ def hog(gray, cells=CELLS, nb=9):
         for k in range(nb):
             H[..., k] += (ww * (bb == k)).sum((1, 3))
     out = []
-    for i in range(cells - 1):
-        for j in range(cells - 1):
-            v = H[i:i + 2, j:j + 2].ravel()
-            v = v / np.sqrt((v * v).sum() + 1e-6)
-            v = np.minimum(v, 0.2)
-            out.append(v / np.sqrt((v * v).sum() + 1e-6))
+       # raw 2x2-cell blocks
+    blocks = [H[i:i + 2, j:j + 2].ravel() for i in range(cells - 1) for j in range(cells - 1)]
+    norms = np.array([np.sqrt((b * b).sum()) for b in blocks])
+    eps = HOG_EPS_FRAC * norms.mean() + 1e-3      # relative to THIS image's overall edge strength
+    out = []
+    for v in blocks:
+        v = v / np.sqrt((v * v).sum() + eps * eps)   # weak blocks stay weak instead of being inflated
+        v = np.minimum(v, 0.2)
+        v = v / max(np.sqrt((v * v).sum()), 1.0)     # was: +1e-6 renorm, which re-inflates weak blocks
+        out.append(v)
     return np.concatenate(out)
 
 # Colour descriptor: 4x4 grid of red / blue / white / dark masks + hue histogram
