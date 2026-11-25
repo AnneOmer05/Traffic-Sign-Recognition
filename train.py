@@ -182,12 +182,17 @@ def main():
         print(
             f"--- grouped {5}-fold CV on {len(di)} DEV images ({len(set(g[di]))} tracks), {a.seeds} seed(s) ---")
         scores, sscores, pooled = [], [], None
+        s1_pred = np.zeros(len(y), int)
         for s in range(a.seeds):
             pred = np.zeros(len(y), int)
             spred = np.zeros(len(y), int)
             for tr, te in StratifiedGroupKFold(5, shuffle=True, random_state=SEED + s).split(X[di], y[di], g[di]):
                 tr, te = di[tr], di[te]
                 m = fit_on(tr)
+
+                if s == 0:                       # <-- add these 2 lines
+                    s1_pred[te] = m.s1.predict(X[te, :features.N_GLOBAL])
+
                 pred[te] = m.predict(X[te])
                 if XS is not None:
                     spred[te] = m.predict(XS[te])
@@ -203,6 +208,8 @@ def main():
             f"   | stressed: {np.mean(sscores):.4f} +- {np.std(sscores):.4f}" if XS is not None else ""))
         print(classification_report(y[di], pooled[0][di], digits=3))
         print(confusion_matrix(y[di], pooled[0][di]))
+        print("Stage 1 only confusion matrix (seed 0):")
+        print(confusion_matrix(y[di], s1_pred[di]))
         if a.dump_errors:
             dump_misclassified(a.dump_errors, di, y, pooled[0], g, paths)
         if XS is not None:

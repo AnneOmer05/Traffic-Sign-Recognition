@@ -87,7 +87,8 @@ def digit_hog(im, s=48):
     """HOG of the central crop where the digits (20 / 30) live, at higher resolution."""
     h, w = im.shape[:2]
     crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
-    r = clahe_lab(resize(crop, s))
+    #r = clahe_lab(resize(crop, s))
+    r = resize(crop, s)
     return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=8)
 
 
@@ -104,7 +105,8 @@ NDISC = 23
 
 def disc_block(im, grid=3):
     """im: HxWx3 uint8 BGR -> float32 vector of length NDISC (inner-disc redness / darkness grid + ring redness)."""
-    r = clahe_lab(resize(im)).astype(np.float32)
+    #r = clahe_lab(resize(im)).astype(np.float32)
+    r = resize(im).astype(np.float32)
     s = r.shape[0]
     B, G, R = r[..., 0], r[..., 1], r[..., 2]
     tot = R + G + B + 1.0
@@ -141,7 +143,8 @@ def disc_block(im, grid=3):
 # Extract features from a single image
 def extract(im):
     """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG | disc_block]."""
-    r = clahe_lab(resize(im))
+    #r = clahe_lab(resize(im))
+    r = resize(im)
     g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r)])
     return np.concatenate([g, digit_hog(im), disc_block(im)]).astype(np.float32)
 
