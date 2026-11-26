@@ -33,12 +33,13 @@ def clahe_lab(im):
 # HOG -> Histogram of Oriented Gradients
 
 
-def hog(gray, cells=CELLS, nb=9):
+def hog(gray, cells=CELLS, nb=9, signed=False):
     g = gray.astype(np.float32)
     gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=1)
     gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=1)
     mag = np.sqrt(gx * gx + gy * gy)
-    ang = (np.arctan2(gy, gx) % np.pi) / np.pi * nb
+    period = 2 * np.pi if signed else np.pi
+    ang = (np.arctan2(gy, gx) % period) / period * nb
     b0 = np.floor(ang).astype(int) % nb
     fr = ang - np.floor(ang)
     b1 = (b0 + 1) % nb
@@ -90,6 +91,14 @@ def digit_hog(im, s=48):
     #r = clahe_lab(resize(crop, s))
     r = resize(crop, s)
     return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=8)
+
+
+def digit_hog_signed(im, s=48):
+    """Signed (0..360 deg) HOG of the symmetric central crop for Stage 2 (20 vs 30)."""
+    h, w = im.shape[:2]
+    crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
+    r = resize(crop, s)
+    return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=6, nb=18, signed=True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -146,13 +155,12 @@ def extract(im):
     #r = clahe_lab(resize(im))
     r = resize(im)
     g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r)])
-    return np.concatenate([g, digit_hog(im), disc_block(im)]).astype(np.float32)
+    return np.concatenate([g, digit_hog(im), disc_block(im), digit_hog_signed(im)]).astype(np.float32)
 
 
-# Global feature vector length: (CELLS-1)^2 * 4 * 9 HOG + (4*16+18+4) colour = 81*36 + 86 = 3002
-N_GLOBAL = (CELLS - 1) ** 2 * 4 * 9 + (4 * 16 + 18 + 4)   # = 2916 + 86 = 3002
-# = 1764 (digit_hog uses cells=8)
-N_DIGIT = 49 * 4 * 9
+N_GLOBAL = (CELLS - 1) ** 2 * 4 * 9 + (4 * 16 + 18 + 4)   # = 3002
+N_DIGIT = 49 * 4 * 9                                      # = 1764
+N_DIGIT_S = 25 * 4 * 18                                   # = 1800
 
 
 def read_image(path):
