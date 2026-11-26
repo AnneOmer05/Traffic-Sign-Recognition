@@ -27,7 +27,10 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 # The brief says the test images are .png; the template accepts more extensions. Accept the template's
 # list (case-insensitive) so no test image can be silently skipped. If the TA confirms .png only, shrink it.
-EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
+
+
+#EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
+EXTS = (".png")
 FALLBACK_CLASS = 1          # majority class in the training data
 
 
