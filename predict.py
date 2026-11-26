@@ -10,19 +10,19 @@ Output: predictions.csv with exactly two columns  file_name,class
 Deliberate difference: the template ASSERTS on an unreadable image (the whole run would crash and score 0);
 we instead predict FALLBACK_CLASS for that one image so the CSV is always complete.
 """
-import features     # Feature extracion module
 import argparse
 import pathlib
 import sys
 import tempfile
 import zipfile
 
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
 import cv2
 import joblib
 import numpy as np
-
-SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+import features     # Feature extracion module
 
 
 # The brief says the test images are .png; the template accepts more extensions. Accept the template's
@@ -30,7 +30,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 
 #EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
-EXTS = (".png")
+EXTS = (".png",)
 FALLBACK_CLASS = 1          # majority class in the training data
 
 
