@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 SIZE = 48
-CELLS = 10
+CELLS = 12
 HOG_EPS_FRAC = 0.1
 cv2.setNumThreads(1)  # deterministic, avoids oversubscription
 
@@ -76,24 +76,56 @@ def colour(im, grid=4):
     hh /= max(hh.sum(), 1)
     return np.concatenate(out + [hh, [mk.mean() for mk in masks]])
 
-def ring_colour(im, bins=(0.0, 0.35, 0.7, 0.9, 1.01)):
-    """Red / white / dark fraction in 4 concentric zones (centre to edge): 12 numbers."""
-    s = im.shape[0]
-    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
-    H, Sa, V = [hsv[..., i].astype(np.int32) for i in range(3)]
-    V = np.clip(V * (200.0 / max(np.percentile(V, 90), 1.0)), 0, 255)   # brightness-normalised
-    yy, xx = np.mgrid[:s, :s]
-    rr = np.hypot(yy - (s - 1) / 2, xx - (s - 1) / 2) / (s / 2)
+
+
+def fit_ring(im, s=48, default_R=0.52):
+    """Per-image ring: least-squares circle fit to red pixels. Returns (cx, cy, R, found) in the s x s frame."""
+    r = cv2.resize(im, (s, s), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(r, cv2.COLOR_BGR2HSV)
+    H, Sa = hsv[..., 0].astype(np.int32), hsv[..., 1].astype(np.int32)
+    red = (Sa > 70) & ((H < 10) | (H > 165))
+    yy, xx = np.mgrid[:s, :s].astype(np.float32)
+    c0 = (s - 1) / 2.0
+    cx, cy, R = c0, c0, default_R * s / 2
+    found = False
+    for _ in range(3):
+        d = np.hypot(xx - cx, yy - cy)
+        band = red & (d > 0.6 * R) & (d < 1.4 * R)
+        if band.sum() < 25:
+            found = False
+            break
+        x, y = xx[band], yy[band]
+        A = np.c_[2 * x, 2 * y, np.ones_like(x)]
+        sol = np.linalg.lstsq(A, x * x + y * y, rcond=None)[0]
+        ncx, ncy = sol[0], sol[1]
+        nR = np.sqrt(max(sol[2] + ncx ** 2 + ncy ** 2, 1e-6))
+        cx, cy, R = ncx, ncy, nR
+        found = True
+    ok = found and 0.3 * s / 2 <= R <= 0.85 * s / 2 and np.hypot(cx - c0, cy - c0) <= 0.3 * s / 2
+    if not ok:
+        return c0, c0, default_R * s / 2, False
+    return float(cx), float(cy), float(R), True
+
+
+def ring_aligned(im, s=48):
+    """Ring-relative colour zones: 12 numbers (red/white/dark in 4 zones) + found flag = 13."""
+    cx, cy, R, found = fit_ring(im, s)
+    r = cv2.resize(im, (s, s), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(r, cv2.COLOR_BGR2HSV)
+    H, Sa, V = [hsv[..., i].astype(np.float32) for i in range(3)]
+    V = np.clip(V * (200.0 / max(np.percentile(V, 90), 1.0)), 0, 255)
     red = (Sa > 70) & ((H < 10) | (H > 165))
     white = (Sa < 50) & (V > 150)
     dark = V < 60
+    yy, xx = np.mgrid[:s, :s].astype(np.float32)
+    d = np.hypot(xx - cx, yy - cy) / R
     out = []
-    for lo, hi in zip(bins[:-1], bins[1:]):
-        zone = (rr >= lo) & (rr < hi)
-        n = max(zone.sum(), 1)
-        out += [red[zone].sum() / n, white[zone].sum() / n, dark[zone].sum() / n]
+    for lo, hi in zip((0.0, 0.4, 0.75, 1.25), (0.4, 0.75, 1.25, 99.0)):   # deep interior, inner interior, ring, outside
+        z = (d >= lo) & (d < hi)
+        n = max(z.sum(), 1)
+        out += [red[z].sum() / n, white[z].sum() / n, dark[z].sum() / n]
+    out.append(float(found))
     return np.array(out, np.float32)
-
 
 # Digit HOG: HOG of the central crop where the digits (20 / 30) live, at higher resolution
 def digit_hog(im, s=48):
@@ -103,16 +135,30 @@ def digit_hog(im, s=48):
     r = clahe_lab(resize(crop, s))
     return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=6)
 
-# Extract features from a single image
-def extract(im):
-    """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG]."""
-    # r = clahe_lab(resize(im), clip=12.0, tiles=4)
-    r=resize(im)
-    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r),ring_colour(r)])
-    return np.concatenate([g, digit_hog(im)]).astype(np.float32)
+def stretch(im, lo=2, hi=98):
+    g = im.astype(np.float32)
+    a, b = np.percentile(g, lo), np.percentile(g, hi)
+    return np.clip((g - a) * 255.0 / max(b - a, 1.0), 0, 255).astype(np.uint8)
 
-# Global feature vector length: 49 HOG + 4x4x4 colour + 18 hue histogram + 4 mask means = 1764 + 86 = 1850
-N_GLOBAL = (CELLS-1)**2  * 4 * 9 + (4 * 16 + 18 + 4)   + 12 # = 1764 + 86
+def enhance(im, std_thr=35):
+    """Global contrast stretch, only for low-contrast images."""
+    L = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    return stretch(im) if L.std() < std_thr else im
+
+# Extract features from a single image
+def extract_global(im):
+    # im = remove_polygons(im) 
+    im = enhance(im)
+    r = resize(im)
+    # g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r),ring_colour(r)])
+    return np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)),
+                           colour(r),
+                           ring_aligned(im)])
+
+def extract(im):
+    return np.concatenate([extract_global(im), digit_hog(im)]).astype(np.float32)
+
+N_GLOBAL = len(extract_global(np.zeros((48, 48, 3), np.uint8)))
 
 def read_image(path):
     """Robust reader: returns 3-channel uint8 BGR or None (never raises)."""
