@@ -5,7 +5,10 @@ Pipeline per image (all classical, deterministic):
             -> CLAHE on the L channel of Lab (illumination normalisation)
             -> HOG on grey (hand-written, NumPy only: no dependency on OpenCV's HOG)
             -> colour descriptor in HSV (red / blue / white / dark masks on a 4x4 grid + hue histogram)
+            -> HOG of the REDNESS map (edges of red shapes: ring, triangle border, red truck; brightness-invariant)
             -> inner-disc redness/darkness descriptor (separates class 1 '30' from class 2 'No Heavy Trucks')
+            -> redness HOG of the digit crop (used by stage 3, 30 vs trucks)
+(CLAHE exists below but is currently switched off everywhere.)
 """
 import cv2
 import numpy as np
@@ -149,18 +152,43 @@ def disc_block(im, grid=3):
     return np.asarray(out, np.float32)
 
 
+# ---------------------------------------------------------------------------------------------
+# Redness HOG. HOG on grey only sees brightness edges; after darkening or glare a red truck and the black strokes of
+# a "30" look alike in grey. The redness map r = (R - (G+B)/2) / (R+G+B) is bright where the sign is red and dark
+# elsewhere; it is a ratio, so a global darkening cancels. Its HOG describes the SHAPE of the red parts.
+# (Idea from the literature: HOG on colour channels beats grey HOG; dev CV clean 0.9864 -> 0.9905.)
+# ---------------------------------------------------------------------------------------------
+def redmap(img):
+    """BGR uint8 -> uint8 redness map (0 = not red, 255 = pure red)."""
+    f = img.astype(np.float32)
+    B, G, R = f[..., 0], f[..., 1], f[..., 2]
+    red = (R - 0.5 * (G + B)) / (R + G + B + 1.0)
+    return (np.clip(red, 0, 1) * 255).astype(np.uint8)
+
+
+def red_digit_hog(im):
+    """Redness HOG of the same central crop as digit_hog (for stage 3: red truck vs black '30')."""
+    h, w = im.shape[:2]
+    crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
+    return hog(redmap(resize(crop, 48)), cells=8)
+
+
 # Extract features from a single image
 def extract(im):
-    """im: HxWx3 uint8 BGR  ->  1-D float32 vector = [global HOG+colour | digit-crop HOG | disc_block]."""
+    """im: HxWx3 uint8 BGR  ->  1-D float32 vector =
+    [global: grey HOG + colour + redness HOG | digit-crop HOG | disc_block | signed digit HOG | redness digit HOG]."""
     #r = clahe_lab(resize(im))
     r = resize(im)
-    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r)])
-    return np.concatenate([g, digit_hog(im), disc_block(im), digit_hog_signed(im)]).astype(np.float32)
+    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r), hog(redmap(r))])
+    return np.concatenate([g, digit_hog(im), disc_block(im), digit_hog_signed(im),
+                           red_digit_hog(im)]).astype(np.float32)
 
 
-N_GLOBAL = (CELLS - 1) ** 2 * 4 * 9 + (4 * 16 + 18 + 4)   # = 3002
+N_HOG = (CELLS - 1) ** 2 * 4 * 9                          # = 2916 (one HOG of the 48x48 image)
+N_GLOBAL = N_HOG + (4 * 16 + 18 + 4) + N_HOG              # = 5918 (grey HOG + colour + redness HOG)
 N_DIGIT = 49 * 4 * 9                                      # = 1764
 N_DIGIT_S = 25 * 4 * 18                                   # = 1800
+N_RED_DIGIT = 49 * 4 * 9                                  # = 1764
 
 
 def read_image(path):
