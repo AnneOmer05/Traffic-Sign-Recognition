@@ -6,6 +6,9 @@ Pipeline per image (all classical, deterministic):
             -> HOG on grey (hand-written, NumPy only: no dependency on OpenCV's HOG)
             -> colour descriptor in HSV (red / blue / white / dark masks on a 4x4 grid + hue histogram)
             -> HOG of the REDNESS map (edges of red shapes: ring, triangle border, red truck; brightness-invariant)
+            -> HOG of the BLUENESS map (blue disc + white arrow of class 4; brightness-invariant)
+            -> 3x3 morphological opening on the grey digit crop (removes thin white streaks)
+            -> digit crop placed relative to the detected red ring (find_ring), for the digit HOGs below
             -> inner-disc redness/darkness descriptor (separates class 1 '30' from class 2 'No Heavy Trucks')
             -> redness HOG of the digit crop (used by stage 3, 30 vs trucks)
 (CLAHE exists below but is currently switched off everywhere.)
@@ -84,24 +87,79 @@ def colour(im, grid=4):
     hh /= max(hh.sum(), 1)
     return np.concatenate(out + [hh, [mk.mean() for mk in masks]])
 
-# Digit HOG: HOG of the central crop where the digits (20 / 30) live, at higher resolution
+# ---------------------------------------------------------------------------------------------
+# Digit crop RELATIVE TO THE RED RING. The ring's size varies by about +-15 % between images, so in a fixed box of the
+# image the "2" / "3" sits at a different place and scale every time. We find the ring (a small Hough-style search for
+# circles near the centre, on the redness map) and cut the crop around it. Dev CV clean 0.9905 -> 0.9925,
+# class-0 recall 0.869 -> 0.915.
+#   - for each candidate centre (offsets -4..4 px, step 2, around the centre of the 48x48 image) and radius 12..23 px,
+#     score = mean redness on a ring 3 px wide; the best (centre, radius) wins;
+#   - if even the best ring is hardly red (score < 2 x the image's mean redness, or < 20/255) -> no ring found ->
+#     the old fixed box (rows 22-78 %, cols 20-80 %);
+#   - crop = centre +- KX * R (columns), +- KY * R (rows), cut from the ORIGINAL image (full resolution).
+#     KX, KY are chosen so that a ring of typical size (R = 15 px) gives exactly the old fixed box.
+# ---------------------------------------------------------------------------------------------
+RING_S = 48
+KX, KY = 0.30 * RING_S / 15, 0.28 * RING_S / 15
+RING_OFFS = range(-4, 5, 2)
+RING_RADII = np.arange(12, 24)
+
+
+def find_ring(im):
+    """-> (cx, cy, R) of the red ring in 48x48 coordinates, or None if there is no clear ring."""
+    S = RING_S
+    r = redmap(resize(im, S)).astype(np.float64)
+    yy, xx = np.mgrid[:S, :S]
+    best = (-1, None)
+    for dy in RING_OFFS:
+        for dx in RING_OFFS:
+            cy, cx = (S - 1) / 2 + dy, (S - 1) / 2 + dx
+            d = np.rint(np.hypot(yy - cy, xx - cx)).astype(int).ravel()   # distance of each pixel to the centre
+            tot = np.bincount(d, r.ravel(), minlength=40)[:40]            # redness summed per distance
+            cnt = np.bincount(d, minlength=40)[:40]                       # pixels per distance
+            for R in RING_RADII:                                         # ring 3 px wide: radii R-1, R, R+1
+                sc = tot[R - 1:R + 2].sum() / max(cnt[R - 1:R + 2].sum(), 1)
+                if sc > best[0]:
+                    best = (sc, (cx, cy, R))
+    if best[0] < max(2 * r.mean(), 20):
+        return None
+    return best[1]
+
+
+def digit_crop(im):
+    """Central crop where the digits (20 / 30) or the truck/car live, placed relative to the detected ring."""
+    h, w = im.shape[:2]
+    ring = find_ring(im)
+    if ring is None:                                         # no ring found: old fixed box
+        return im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
+    cx, cy, R = ring
+    sx, sy = w / RING_S, h / RING_S                          # 48x48 coordinates -> original coordinates
+    x0, x1 = int(max(0, (cx + 0.5 - KX * R) * sx)), int(min(w, (cx + 0.5 + KX * R) * sx))
+    y0, y1 = int(max(0, (cy + 0.5 - KY * R) * sy)), int(min(h, (cy + 0.5 + KY * R) * sy))
+    return im[y0:y1, x0:x1]
+
+
+# Digit HOG: HOG of the central crop where the digits (20 / 30) live, at higher resolution.
+# The grey crop first gets a 3x3 morphological OPENING (erosion then dilation): it removes BRIGHT structures thinner
+# than the kernel (white rain dashes, thin streaks) and keeps the DARK digits. Dev CV: fewer 20 <-> 30 errors.
+K_OPEN = np.ones((3, 3), np.uint8)
+
+
+def digit_gray(im, s=48):
+    """Grey digit crop (ring-relative), resized to s x s, with the 3x3 opening applied."""
+    #r = clahe_lab(resize(digit_crop(im), s))
+    r = resize(digit_crop(im), s)
+    return cv2.morphologyEx(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cv2.MORPH_OPEN, K_OPEN)
 
 
 def digit_hog(im, s=48):
     """HOG of the central crop where the digits (20 / 30) live, at higher resolution."""
-    h, w = im.shape[:2]
-    crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
-    #r = clahe_lab(resize(crop, s))
-    r = resize(crop, s)
-    return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=8)
+    return hog(digit_gray(im, s), cells=8)
 
 
 def digit_hog_signed(im, s=48):
     """Signed (0..360 deg) HOG of the symmetric central crop for Stage 2 (20 vs 30)."""
-    h, w = im.shape[:2]
-    crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
-    r = resize(crop, s)
-    return hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cells=6, nb=18, signed=True)
+    return hog(digit_gray(im, s), cells=6, nb=18, signed=True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -166,26 +224,43 @@ def redmap(img):
     return (np.clip(red, 0, 1) * 255).astype(np.uint8)
 
 
+# Blueness map: the same idea for the BLUE sign (class 4, Go Straight). The fixed-threshold blue mask in colour()
+# fails on dark blue signs; the ratio b = (B - (R+G)/2) / (R+G+B) does not. Its HOG describes the blue disc and the
+# white arrow cut out of it. The coloured parts are big, simple shapes, so the redness and blueness HOGs of the whole
+# sign use coarse cells (6 x 6 cells of 8 px = 900 numbers each); the fine detail is in the grey HOG.
+# (Dev CV clean 0.9925 -> 0.9940, stressed 0.893 -> 0.904, together with the digit opening above.)
+COLOUR_CELLS = 6
+
+
+def bluemap(img):
+    """BGR uint8 -> uint8 blueness map (0 = not blue, 255 = pure blue)."""
+    f = img.astype(np.float32)
+    B, G, R = f[..., 0], f[..., 1], f[..., 2]
+    blue = (B - 0.5 * (R + G)) / (R + G + B + 1.0)
+    return (np.clip(blue, 0, 1) * 255).astype(np.uint8)
+
+
 def red_digit_hog(im):
     """Redness HOG of the same central crop as digit_hog (for stage 3: red truck vs black '30')."""
-    h, w = im.shape[:2]
-    crop = im[int(.22 * h):int(.78 * h), int(.2 * w):int(.8 * w)]
-    return hog(redmap(resize(crop, 48)), cells=8)
+    return hog(redmap(resize(digit_crop(im), 48)), cells=8)
 
 
 # Extract features from a single image
 def extract(im):
     """im: HxWx3 uint8 BGR  ->  1-D float32 vector =
-    [global: grey HOG + colour + redness HOG | digit-crop HOG | disc_block | signed digit HOG | redness digit HOG]."""
+    [global: grey HOG + colour + redness HOG + blueness HOG | digit-crop HOG | disc_block | signed digit HOG |
+     redness digit HOG]."""
     #r = clahe_lab(resize(im))
     r = resize(im)
-    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r), hog(redmap(r))])
+    g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r),
+                        hog(redmap(r), cells=COLOUR_CELLS), hog(bluemap(r), cells=COLOUR_CELLS)])
     return np.concatenate([g, digit_hog(im), disc_block(im), digit_hog_signed(im),
                            red_digit_hog(im)]).astype(np.float32)
 
 
-N_HOG = (CELLS - 1) ** 2 * 4 * 9                          # = 2916 (one HOG of the 48x48 image)
-N_GLOBAL = N_HOG + (4 * 16 + 18 + 4) + N_HOG              # = 5918 (grey HOG + colour + redness HOG)
+N_HOG = (CELLS - 1) ** 2 * 4 * 9                          # = 2916 (grey HOG of the 48x48 image)
+N_HOG_COL = (COLOUR_CELLS - 1) ** 2 * 4 * 9               # = 900  (redness / blueness HOG, coarse cells)
+N_GLOBAL = N_HOG + (4 * 16 + 18 + 4) + 2 * N_HOG_COL      # = 4802 (grey HOG + colour + redness HOG + blueness HOG)
 N_DIGIT = 49 * 4 * 9                                      # = 1764
 N_DIGIT_S = 25 * 4 * 18                                   # = 1800
 N_RED_DIGIT = 49 * 4 * 9                                  # = 1764
