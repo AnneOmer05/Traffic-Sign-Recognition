@@ -4,8 +4,6 @@ Classical computer vision and hierarchical Support Vector Machine (SVM) pipeline
 
 > **100% Classical:** No deep learning or pretrained neural networks. Runs deterministically on CPU-only Python 3.13.
 
----
-
 ## Traffic Sign Classes
 
 | Class ID | Sign | Training Images |
@@ -17,32 +15,30 @@ Classical computer vision and hierarchical Support Vector Machine (SVM) pipeline
 | `4` | Go Straight | 1,200 |
 | **Total** | **232 physical video tracks** | **6,960** |
 
----
-
 ## Quick Start (Inference)
 
 ### 1. Install Dependencies
+
 ```bash
 pip install -r requirements.txt
 ```
 
 ### 2. Run Predictions
+
 ```bash
 python predict.py --input-dir <path_to_images> --output-csv <path_to_output.csv>
 ```
 
-- Reads only `.png` files from `--input-dir` (ignores non-PNG files, hidden files, and subdirectories).
-- Loads the pre-trained classical model from `model.zip` at the repository root.
-- Writes a deterministic CSV with header `file_name,class` and integer predictions in `{0, 1, 2, 3, 4}`.
-
----
+* Reads only `.png` files from `--input-dir` (ignores non-PNG files, hidden files, and subdirectories).
+* Loads the pre-trained classical model from `model.zip` at the repository root.
+* Writes a deterministic CSV with header `file_name,class` and integer predictions in `{0, 1, 2, 3, 4}`.
 
 ## Pipeline Overview
 
 Every `.png` image is resized to `48×48` (CLAHE disabled) and converted into a **10,153-dimensional `float32`** descriptor split into two views:
 
-- **Global Features (`4,802` dims):** Concentric grayscale HOG (`2,916`), `4×4` HSV color grid + hue histogram (`86`), and coarse `6×6` HOGs on brightness-invariant redness and blueness ratio maps (`900` each).
-- **Ring-Crop Center Features (`5,351` dims):** Automatic red-ring localization (`find_ring`) with safe central fallback, `3×3` morphological opening to remove rain streaks/glare, unsigned (`1,764`) and signed `0°–360°` (`1,800`) digit HOGs, redness digit HOG (`1,764`), and a `23`-dim exposure-invariant inner-disc block.
+* **Global Features (`4,802` dims):** Concentric grayscale HOG (`2,916`), `4×4` HSV color grid + hue histogram (`86`), and coarse `6×6` HOGs on brightness-invariant redness and blueness ratio maps (`900` each).
+* **Ring-Crop Center Features (`5,351` dims):** Automatic red-ring localization (`find_ring`) with safe central fallback, `3×3` morphological opening to remove rain streaks/glare, unsigned (`1,764`) and signed `0°–360°` (`1,800`) digit HOGs, redness digit HOG (`1,764`), and a `23`-dim exposure-invariant inner-disc block.
 
 ### Three-Stage Hierarchical SVM Cascade
 
@@ -51,8 +47,6 @@ Every `.png` image is resized to `48×48` (CLAHE disabled) and converted into a 
 | **Stage 1** | Global 5-class router | `AdditiveChi2Sampler` (`24,010`) + balanced `LinearSVC` (`C=0.01`) | Outputs Classes `3` & `4` directly at `>99.4%` F1 |
 | **Stage 2** | `0` ("20") vs. `1` ("30") | `RBF-SVC` (`C=10`) with bias `b2 = 0.25` on unsigned + signed digit HOGs | Lifts Class 0 recall from `35.0%` to `93.9%` |
 | **Stage 3** | `1` ("30") vs. `2` (Trucks) | `StandardScaler` + `RBF-SVC` (`C=10`, `12×` disc weight) + `25%` Stage 1 margin blend | Cuts Class `1 → 2` errors from `27` to `7` |
-
----
 
 ## Training & Evaluation
 
@@ -66,18 +60,14 @@ python train.py --cv --seeds 3 --eval-holdout --stress
 python train.py --fit
 ```
 
----
-
 ## Results Summary (Weighted F1)
 
-| Pipeline Stage | DEV CV Clean (3-seed) | DEV CV Stressed | Hold-Out Clean | Hold-Out Stressed | `Test_orig` | `Test_mod` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Baseline (with CLAHE) | `0.9802` | `0.8549` | — | — | — | — |
-| Phase 0 (No CLAHE) | `0.9834` | `0.8591` | — | — | — | — |
-| Phase 0 v2 (Signed HOG) | `0.9839 ± 0.0010` | `0.8599 ± 0.0023` | `0.9904` | `0.8820` | `0.9987` | `0.9768` |
-| **Phase 1 Final** | **`0.9946 ± 0.0009`** | **`0.9273 ± 0.0032`** | **`0.9962`** | **`0.9439`** | **`0.9991`** | **`0.9911`** |
-
----
+| Pipeline Stage | DEV CV Clean (3-seed) | DEV CV Stressed | Hold-Out Clean | Hold-Out Stressed |
+| :--- | :---: | :---: | :---: | :---: |
+| Baseline (with CLAHE) | `0.9802` | `0.8549` | — | — |
+| Phase 0 (No CLAHE) | `0.9834` | `0.8591` | — | — |
+| Phase 0 v2 (Signed HOG) | `0.9839 ± 0.0010` | `0.8599 ± 0.0023` | `0.9904` | `0.8820` |
+| **Phase 1 Final** | **`0.9946 ± 0.0009`** | **`0.9273 ± 0.0032`** | **`0.9962`** | **`0.9439`** |
 
 ## Repository Structure
 
@@ -93,8 +83,6 @@ python train.py --fit
 ├── requirements.txt        # Pinned CPU-only Python 3.13 dependencies
 └── README.md               # Project overview and usage guide
 ```
-
----
 
 ## Team 11
 
