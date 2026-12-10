@@ -52,11 +52,12 @@ def hog(gray, cells=CELLS, nb=9, signed=False):
     s = gray.shape[0]
     cs = s // cells
     n = cells * cs
+    o = (s - n) // 2                         # NEW: offset so the n x n window is centred (4 px for 48 / 10 cells)
     H = np.zeros((cells, cells, nb), np.float32)
-    mc = mag[:n, :n].reshape(cells, cs, cells, cs)
+    mc = mag[o:o + n, o:o + n].reshape(cells, cs, cells, cs)                  # was mag[:n, :n]
     for b, wt in ((b0, 1 - fr), (b1, fr)):
-        bb = b[:n, :n].reshape(cells, cs, cells, cs)
-        ww = mc * wt[:n, :n].reshape(cells, cs, cells, cs)
+        bb = b[o:o + n, o:o + n].reshape(cells, cs, cells, cs)                # was b[:n, :n]
+        ww = mc * wt[o:o + n, o:o + n].reshape(cells, cs, cells, cs)          # was wt[:n, :n]
         for k in range(nb):
             H[..., k] += (ww * (bb == k)).sum((1, 3))
     out = []
