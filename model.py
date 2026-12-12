@@ -18,15 +18,18 @@ from sklearn.pipeline import make_pipeline
 
 
 class TwoStage:
-    def __init__(self, seed=0, n_trees=300, w3=12.0, b2=0.25, a=0.25):
+    def __init__(self, seed=0, n_trees=300, w3=12.0, b2=0.25, a=0.25, b4=-0.15):
         self.w3 = w3
         self.b2 = b2                      # stage-2 bias (chosen from a sweep: plateau 0.20-0.35 on dev CV)
         self.a = a                        # weight of stage 1's opinion in the 1-vs-2 decision (0 = stage 3 alone)
+        # stage-4 bias on {3, 6} (slightly favours smaller class 6)
+        self.b4 = b4
         self.s1 = make_pipeline(AdditiveChi2Sampler(sample_steps=3),
                                 LinearSVC(C=0.01, class_weight="balanced", max_iter=5000, random_state=seed))
         self.s2 = SVC(C=10, class_weight="balanced", random_state=seed)
         self.sc3 = StandardScaler()
         self.s3 = SVC(C=10, class_weight="balanced", random_state=seed)
+        self.s4 = SVC(C=10, class_weight="balanced", random_state=seed)
 
     # Feature vector layout (features.extract):
     # [global (N_GLOBAL) | digit HOG (N_DIGIT) | disc (NDISC) | signed digit HOG (N_DIGIT_S) | redness digit HOG]
@@ -46,6 +49,10 @@ class TwoStage:
         Z = self.sc3.fit_transform(X_sub) if fit else self.sc3.transform(X_sub)
         Z[:, -features.NDISC:] *= self.w3
         return Z
+    
+    def _s4_feats(self, X):
+        """Stage 4 (3 Priority vs 6 Uneven Road): fixed triangle-interior HOG + signed HOG."""
+        return X[:, -features.N_TRI:]
 
     # X [number of images, number of features] is the feature vector for each image.
     # y [number of images] is the correct class label for each image.
@@ -57,6 +64,10 @@ class TwoStage:
         # samples that are either 30 km/h or No Heavy Trucks
         m3 = np.isin(y, [1, 2])
         self.s3.fit(self._s3_transform(self._s3_in(X[m3]), fit=True), y[m3])
+        # Priority at Intersection vs Uneven Road (both white-interior red triangles)
+        m4 = np.isin(y, [3, 6])
+        if m4.any() and len(np.unique(y[m4])) == 2:
+            self.s4.fit(self._s4_feats(X[m4]), y[m4])
         return self
 
     def predict(self, X):
@@ -75,4 +86,9 @@ class TwoStage:
             s3 = -self.s3.decision_function(self._s3_transform(self._s3_in(X[sel3]), fit=False))
             d1 = self.s1.decision_function(X[sel3, :n])
             p[sel3] = np.where(getattr(self, "a", 0.0) * (d1[:, 1] - d1[:, 2]) + s3 > 0, 1, 2)
+            
+        sel4 = np.isin(p, [3, 6])
+        if sel4.any() and hasattr(self.s4, "support_"):
+            p[sel4] = self.s4.predict(self._s4_feats(X[sel4]))
+            
         return p

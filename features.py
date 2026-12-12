@@ -246,6 +246,22 @@ def red_digit_hog(im):
     return hog(redmap(resize(digit_crop(im), 48)), cells=8)
 
 
+def tri_gray(im, s=48):
+    """Fixed triangle-interior grey crop (rows 25-88%, cols 18-82%), resized to s x s, 3x3 opening."""
+    h, w = im.shape[:2]
+    crop = im[int(0.25 * h):int(0.88 * h), int(0.18 * w):int(0.82 * w)]
+    r = resize(crop, s)
+    return cv2.morphologyEx(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY), cv2.MORPH_OPEN, K_OPEN)
+
+
+def tri_hog(im, s=48):
+    return hog(tri_gray(im, s), cells=8)
+
+
+def tri_hog_signed(im, s=48):
+    return hog(tri_gray(im, s), cells=6, nb=18, signed=True)
+
+
 # Extract features from a single image
 def extract(im):
     """im: HxWx3 uint8 BGR  ->  1-D float32 vector =
@@ -256,7 +272,7 @@ def extract(im):
     g = np.concatenate([hog(cv2.cvtColor(r, cv2.COLOR_BGR2GRAY)), colour(r),
                         hog(redmap(r), cells=COLOUR_CELLS), hog(bluemap(r), cells=COLOUR_CELLS)])
     return np.concatenate([g, digit_hog(im), disc_block(im), digit_hog_signed(im),
-                           red_digit_hog(im)]).astype(np.float32)
+                           red_digit_hog(im), tri_hog(im), tri_hog_signed(im)]).astype(np.float32)
 
 
 N_HOG = (CELLS - 1) ** 2 * 4 * 9                          # = 2916 (grey HOG of the 48x48 image)
@@ -265,6 +281,7 @@ N_GLOBAL = N_HOG + (4 * 16 + 18 + 4) + 2 * N_HOG_COL      # = 4802 (grey HOG + c
 N_DIGIT = 49 * 4 * 9                                      # = 1764
 N_DIGIT_S = 25 * 4 * 18                                   # = 1800
 N_RED_DIGIT = 49 * 4 * 9                                  # = 1764
+N_TRI = N_DIGIT + N_DIGIT_S                               # = 3564
 
 
 def read_image(path):
