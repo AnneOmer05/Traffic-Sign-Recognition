@@ -8,6 +8,7 @@ Typical workflow (see the data-handling document):
 
 Layout expected: ROOT/<class>/<cls>_<track>_<frame>.png (track = 2nd underscore field).
 Everything is split BY TRACK (frames of one track are near-duplicates)."""
+
 import argparse
 import datetime
 import json
@@ -20,19 +21,19 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.metrics import f1_score, confusion_matrix, classification_report
 import features
 import defect_aug
-from model import TwoStage
+from model import FourStage
 
 SEED = 0
 # synthetic-defect copies per training image (training only)
 N_AUG = 2
 HOLDOUT_FRAC = 0.15  # share of tracks per class kept as the internal test set
 SPLIT_SEED = 42
-STRESS_SEED0 = 900_000   # different seeds than training augmentation
+STRESS_SEED0 = 900_000  # different seeds than training augmentation
 
 
 def make_model():
-    """Create a new two-stage classifier."""
-    return TwoStage(seed=SEED)
+    """Create a new four-stage classifier."""
+    return FourStage(seed=SEED)
 
 
 def load(root, return_paths=False):
@@ -62,10 +63,28 @@ def feats(ims, kind, k=0):
     """Extract features from a list of images.`"""
     if kind == "clean":
         return np.vstack([features.extract(im) for im in ims])
-    if kind == "aug":       # training-time augmentation
-        return np.vstack([features.extract(defect_aug.augment(im, 1000 * k + i, defects=True, geometry=False)) for i, im in enumerate(ims)])
-    if kind == "stress":    # evaluation-time stress: always 2 defects, seeds disjoint from training
-        return np.vstack([features.extract(defect_aug.augment(im, STRESS_SEED0 + i, defects=True, geometry=False, n_defects=2)) for i, im in enumerate(ims)])
+    if kind == "aug":  # training-time augmentation
+        return np.vstack(
+            [
+                features.extract(
+                    defect_aug.augment(im, 1000 * k + i, defects=True, geometry=False)
+                )
+                for i, im in enumerate(ims)
+            ]
+        )
+    if (
+        kind == "stress"
+    ):  # evaluation-time stress: always 2 defects, seeds disjoint from training
+        return np.vstack(
+            [
+                features.extract(
+                    defect_aug.augment(
+                        im, STRESS_SEED0 + i, defects=True, geometry=False, n_defects=2
+                    )
+                )
+                for i, im in enumerate(ims)
+            ]
+        )
     raise ValueError(kind)
 
 
@@ -74,18 +93,24 @@ def make_split(y, g, path):
     path = pathlib.Path(path)
     if path.exists():
         raise SystemExit(
-            f"{path} already exists. Delete it ONLY if the whole team agrees to re-draw the hold-out.")
+            f"{path} already exists. Delete it ONLY if the whole team agrees to re-draw the hold-out."
+        )
     rng = np.random.RandomState(SPLIT_SEED)
     hold = []
     for c in sorted(set(y)):
         tr = sorted(set(g[y == c]))
         n = max(1, round(HOLDOUT_FRAC * len(tr)))
         hold += [str(t) for t in rng.choice(tr, n, replace=False)]
-    path.write_text(json.dumps(
-        {"seed": SPLIT_SEED, "fraction": HOLDOUT_FRAC, "tracks": sorted(hold)}, indent=1))
+    path.write_text(
+        json.dumps(
+            {"seed": SPLIT_SEED, "fraction": HOLDOUT_FRAC, "tracks": sorted(hold)},
+            indent=1,
+        )
+    )
     m = np.isin(g, hold)
     print(
-        f"hold-out: {len(hold)} tracks, {m.sum()} images, per class {np.bincount(y[m], minlength=5).tolist()} -> {path}")
+        f"hold-out: {len(hold)} tracks, {m.sum()} images, per class {np.bincount(y[m], minlength=5).tolist()} -> {path}"
+    )
 
 
 def load_split(path, g):
@@ -104,7 +129,9 @@ def wf1(y, p):
 
 def report(tag, y, p):
     """Print a summary of the F1 scores for the given true and predicted labels."""
-    print(f"{tag}: weighted F1 = {wf1(y, p):.4f}   macro F1 = {f1_score(y, p, average='macro'):.4f}   per-class F1 = {np.round(f1_score(y, p, average=None), 3).tolist()}")
+    print(
+        f"{tag}: weighted F1 = {wf1(y, p):.4f}   macro F1 = {f1_score(y, p, average='macro'):.4f}   per-class F1 = {np.round(f1_score(y, p, average=None), 3).tolist()}"
+    )
 
 
 def dump_misclassified(out_dir, indices, y, pred, g, paths):
@@ -136,13 +163,20 @@ def main():
     ap.add_argument("--cv", action="store_true")
     ap.add_argument("--eval-holdout", action="store_true")
     ap.add_argument("--fit", action="store_true")
-    ap.add_argument("--stress", action="store_true",
-                    help="also score validation images with 2 extra synthetic defects")
-    ap.add_argument("--seeds", type=int, default=1,
-                    help="number of grouped-CV repetitions")
+    ap.add_argument(
+        "--stress",
+        action="store_true",
+        help="also score validation images with 2 extra synthetic defects",
+    )
+    ap.add_argument(
+        "--seeds", type=int, default=1, help="number of grouped-CV repetitions"
+    )
     ap.add_argument("--no-aug", action="store_true")
-    ap.add_argument("--dump-errors", default="misclassified",
-                    help="folder to copy misclassified CV images into (empty string to disable)")
+    ap.add_argument(
+        "--dump-errors",
+        default="misclassified",
+        help="folder to copy misclassified CV images into (empty string to disable)",
+    )
 
     # Parse the command-line arguments
     a = ap.parse_args()
@@ -161,14 +195,18 @@ def main():
     hold = load_split(a.split_file, g)
     dev = np.ones(len(y), bool) if hold is None else ~hold
     if hold is None and (a.cv or a.eval_holdout):
-        print("WARNING: no split file found; using ALL tracks (run --make-split first for an honest internal test set)")
+        print(
+            "WARNING: no split file found; using ALL tracks (run --make-split first for an honest internal test set)"
+        )
 
     # Extract the features
-    X = feats(ims, "clean")     # clean features for all images
-    XA = [] if a.no_aug else [feats(ims, "aug", k) for k in range(
-        N_AUG)]   # augmented features for training images only
-    XS = feats(ims, "stress") if (a.stress and (a.cv or a.eval_holdout)
-                                  ) else None  # stress features for validation images only
+    X = feats(ims, "clean")  # clean features for all images
+    XA = (
+        [] if a.no_aug else [feats(ims, "aug", k) for k in range(N_AUG)]
+    )  # augmented features for training images only
+    XS = (
+        feats(ims, "stress") if (a.stress and (a.cv or a.eval_holdout)) else None
+    )  # stress features for validation images only
     di = np.where(dev)[0]
 
     def fit_on(idx):
@@ -180,18 +218,21 @@ def main():
     # Cross-validation on the development set, if requested
     if a.cv:
         print(
-            f"--- grouped {5}-fold CV on {len(di)} DEV images ({len(set(g[di]))} tracks), {a.seeds} seed(s) ---")
+            f"--- grouped {5}-fold CV on {len(di)} DEV images ({len(set(g[di]))} tracks), {a.seeds} seed(s) ---"
+        )
         scores, sscores, pooled = [], [], None
         s1_pred = np.zeros(len(y), int)
         for s in range(a.seeds):
             pred = np.zeros(len(y), int)
             spred = np.zeros(len(y), int)
-            for tr, te in StratifiedGroupKFold(5, shuffle=True, random_state=SEED + s).split(X[di], y[di], g[di]):
+            for tr, te in StratifiedGroupKFold(
+                5, shuffle=True, random_state=SEED + s
+            ).split(X[di], y[di], g[di]):
                 tr, te = di[tr], di[te]
                 m = fit_on(tr)
 
-                if s == 0:                       # <-- add these 2 lines
-                    s1_pred[te] = m.s1.predict(X[te, :features.N_GLOBAL])
+                if s == 0:  # <-- add these 2 lines
+                    s1_pred[te] = m.s1.predict(X[te, : features.N_GLOBAL])
 
                 pred[te] = m.predict(X[te])
                 if XS is not None:
@@ -202,10 +243,18 @@ def main():
                 sscores.append(wf1(y[di], spred[di]))
             if s == 0:
                 pooled = (pred, spred)
-            print(f"seed {s}: weighted F1 = {scores[-1]:.4f}" + (
-                f"   stressed = {sscores[-1]:.4f}" if XS is not None else ""))
-        print(f"CV weighted F1: {np.mean(scores):.4f} +- {np.std(scores):.4f}" + (
-            f"   | stressed: {np.mean(sscores):.4f} +- {np.std(sscores):.4f}" if XS is not None else ""))
+            print(
+                f"seed {s}: weighted F1 = {scores[-1]:.4f}"
+                + (f"   stressed = {sscores[-1]:.4f}" if XS is not None else "")
+            )
+        print(
+            f"CV weighted F1: {np.mean(scores):.4f} +- {np.std(scores):.4f}"
+            + (
+                f"   | stressed: {np.mean(sscores):.4f} +- {np.std(sscores):.4f}"
+                if XS is not None
+                else ""
+            )
+        )
         print(classification_report(y[di], pooled[0][di], digits=3))
         print(confusion_matrix(y[di], pooled[0][di]))
         print("Stage 1 only confusion matrix (seed 0):")
@@ -223,15 +272,17 @@ def main():
         n = len(log.read_text().splitlines()) if log.exists() else 0
         if n >= 3:
             print(
-                f"WARNING: the hold-out was already used {n} times; its score is no longer an unbiased estimate.")
+                f"WARNING: the hold-out was already used {n} times; its score is no longer an unbiased estimate."
+            )
         hi = np.where(hold)[0]
         m = fit_on(di)
         p = m.predict(X[hi])
-        report(
-            f"HOLD-OUT ({len(set(g[hi]))} tracks, {len(hi)} images)", y[hi], p)
+        report(f"HOLD-OUT ({len(set(g[hi]))} tracks, {len(hi)} images)", y[hi], p)
         print(classification_report(y[hi], p, digits=3))
         print(confusion_matrix(y[hi], p))
-        line = f"{datetime.datetime.now():%Y-%m-%d %H:%M} holdout wF1={wf1(y[hi], p):.4f}"
+        line = (
+            f"{datetime.datetime.now():%Y-%m-%d %H:%M} holdout wF1={wf1(y[hi], p):.4f}"
+        )
         if XS is not None:
             sp = m.predict(XS[hi])
             report("HOLD-OUT stressed", y[hi], sp)
