@@ -1,211 +1,186 @@
-# Traffic Sign Recognition
+<p align="center">
+  <img src="assets/banner.svg" alt="Traffic Sign Recognition: seven signs, hand-crafted features and a four-stage SVM cascade" width="100%">
+</p>
 
-A classical computer vision pipeline for **7-class traffic sign classification**, using hand-crafted features and a hierarchical Support Vector Machine (SVM) cascade.
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.13-1259a8?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.13">
+  <img src="https://img.shields.io/badge/OpenCV-image_processing-1259a8?style=for-the-badge&logo=opencv&logoColor=white" alt="OpenCV">
+  <img src="https://img.shields.io/badge/scikit--learn-SVM-f3b61f?style=for-the-badge&logo=scikitlearn&logoColor=white" alt="scikit-learn">
+  <img src="https://img.shields.io/badge/Classical-ML-c8191f?style=for-the-badge" alt="Classical ML">
+</p>
 
-Developed as a course project for **CMPG431: Image Processing**, Faculty of Engineering, Cairo University.
+<p align="center">
+  Recognizes seven traffic signs in small, often damaged photos, using only classical image processing and SVMs.<br>
+  Runs on CPU, needs no network, and gives the same output every time.<br>
+  <sub>Course project for <b>CMPG431: Image Processing</b>, Faculty of Engineering, Cairo University.</sub>
+</p>
 
-> **100% Classical Computer Vision.** No deep learning and no pretrained neural networks. Inference is deterministic and runs on CPU only (Python 3.13).
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#training">Training</a> ·
+  <a href="#the-traffic-team-">Team</a>
+</p>
 
-## Supported Classes
+## The seven signs
 
-| Class ID | Sign                     |
-| :------: | ------------------------ |
-|   `0`    | Speed Limit 20           |
-|   `1`    | Speed Limit 30           |
-|   `2`    | No Heavy Trucks          |
-|   `3`    | Priority at Intersection |
-|   `4`    | Go Straight              |
-|   `5`    | STOP                     |
-|   `6`    | Uneven Road              |
+<table align="center">
+  <tr>
+    <td align="center"><img src="assets/signs/0.svg" width="84" alt="Speed Limit 20"></td>
+    <td align="center"><img src="assets/signs/1.svg" width="84" alt="Speed Limit 30"></td>
+    <td align="center"><img src="assets/signs/2.svg" width="84" alt="No Heavy Trucks"></td>
+    <td align="center"><img src="assets/signs/3.svg" width="84" alt="Priority at Intersection"></td>
+    <td align="center"><img src="assets/signs/4.svg" width="84" alt="Go Straight"></td>
+    <td align="center"><img src="assets/signs/5.svg" width="84" alt="STOP"></td>
+    <td align="center"><img src="assets/signs/6.svg" width="84" alt="Uneven Road"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>0</b><br>Speed Limit 20</td>
+    <td align="center"><b>1</b><br>Speed Limit 30</td>
+    <td align="center"><b>2</b><br>No Heavy Trucks</td>
+    <td align="center"><b>3</b><br>Priority at Intersection</td>
+    <td align="center"><b>4</b><br>Go Straight</td>
+    <td align="center"><b>5</b><br>STOP</td>
+    <td align="center"><b>6</b><br>Uneven Road</td>
+  </tr>
+</table>
 
-## Quick Start
-
-### 1. Install Dependencies
-
-Requires Python 3.13.
+## Quick start
 
 ```bash
 pip install -r requirements.txt
+python predict.py --input-dir <path_to_images> --output-csv predictions.csv
 ```
 
-### 2. Run Predictions
+The trained model (`model.zip`) is included, so there is nothing to train first. The script reads every `.png` in the folder, ignores everything else, and writes one row per image:
+
+```csv
+file_name,class
+00001.png,4
+00002.png,1
+```
+
+## How it works
+
+Some signs are easy to tell apart, and some are nearly twins: 20 and 30 differ by one digit. So a first classifier sorts the image into a group, and a specialist then settles each lookalike pair.
+
+<p align="center">
+  <img src="assets/pipeline.svg" alt="Pipeline: three feature groups feed a 7-class router; stage 2 separates 20 from 30, stage 3 separates 30 from trucks, stage 4 separates the two triangles; Go Straight and STOP are decided by stage 1" width="100%">
+</p>
+
+### What the features see
+
+Each image becomes 13,717 numbers. These are real training images passed through the project's own feature code:
+
+<p align="center">
+  <img src="assets/features.svg" alt="Four real signs shown as input, grey HOG, redness map, blueness map, located symbol, symbol crop and crop HOG" width="100%">
+</p>
+
+- **Color as a ratio.** Redness and blueness are measured relative to brightness, so a darkened sign still shows its red ring.
+- **Find the ring, then crop.** The crop follows the detected ring (green), which keeps the digits in the same place in every image. Triangles use a fixed box.
+- **Remove the rain.** A 3×3 morphological opening on the crop wipes out thin white streaks and keeps the dark symbol.
+
+<details>
+<summary><b>Full feature list</b></summary>
+
+<br>
+
+| Group | Size | Contents |
+| --- | ---: | --- |
+| **Global** | 4,802 | Grayscale HOG (2,916), 4×4 color-mask grid and hue histogram (86), redness HOG (900), blueness HOG (900) |
+| **Center** | 5,351 | Digit HOG (1,764), signed digit HOG (1,800), redness digit HOG (1,764), inner-disc block (23) |
+| **Triangle** | 3,564 | Triangle HOG (1,764), signed triangle HOG (1,800) |
+
+</details>
+
+<details>
+<summary><b>Full classifier settings</b></summary>
+
+<br>
+
+| Stage | Decides | Classifier | Features |
+| :---: | --- | --- | --- |
+| **1** | All 7 classes | `AdditiveChi2Sampler` + balanced `LinearSVC` (`C=0.01`) | Global |
+| **2** | 20 or 30 | Balanced RBF-SVC (`C=10`), threshold `b2 = 0.25` | Digit HOG + signed digit HOG |
+| **3** | 30 or No Heavy Trucks | `StandardScaler` + balanced RBF-SVC (`C=10`, disc weight 12) + 0.25 × stage 1 margin | Digit HOG + redness digit HOG + disc |
+| **4** | Priority or Uneven Road | Balanced RBF-SVC (`C=10`) + 0.25 × stage 1 margin, threshold `b4 = -0.10` | Triangle HOGs |
+
+</details>
+
+## Results
+
+Weighted F1 from 5-fold cross-validation. The *stressed* column adds two extra synthetic defects to every validation image.
+
+| Setup | Clean | Stressed |
+| --- | :---: | :---: |
+| Original 5 classes, with augmentation, 3 seeds | **0.9943** ± 0.0007 | **0.927** |
+| All 7 classes, no augmentation, 1 seed | **0.9906** | **0.863** |
+
+<sub>Development scores, measured before the last stage 4 threshold tuning.</sub>
+
+The dataset photographs each physical sign about 30 times. Folds are therefore split **by sign, not by image**, so near-identical frames never land in both training and validation.
+
+## Training
+
+Every training image also gets two damaged copies, made with these seven defects:
+
+<p align="center">
+  <img src="assets/defects.svg" alt="One sign shown clean and with occlusion, rain streaks, glare, darkening, overexposure, blur and pixelation" width="100%">
+</p>
 
 ```bash
-python predict.py --input-dir <path_to_images> --output-csv <path_to_output.csv>
+# 3-seed cross-validation with the stress test
+python train.py --root "Training Set" --cv --seeds 3 --stress
+
+# Fit the final model on all tracks and save model.zip
+python train.py --root "Training Set" --fit
 ```
 
-- Reads only `.png` files from `--input-dir` (non-PNG files, hidden files, and subdirectories are ignored).
-- Loads the pre-trained model from `model.zip` at the repository root.
-- Writes a CSV with the header `file_name,class` and one integer prediction in `{0, 1, 2, 3, 4, 5, 6}` per image.
-- Output is deterministic: the same input always produces the same CSV.
+The training dataset is not included in this repository.
 
-## How It Works
-
-The system uses a **four-stage hierarchical SVM cascade**. Instead of relying on a single classifier to distinguish all seven classes, it first routes images into visually similar groups and then applies specialized classifiers to resolve difficult class pairs.
-
-### Feature Extraction
-
-Each image is converted into a **13,717-dimensional `float32` descriptor**, consisting of three feature groups:
-
-**1. Global Features (4,802 dimensions)**
-
-Computed on the 48×48 image:
-
-- Grayscale HOG (2,916).
-- 4×4 color-mask grid plus hue histogram (86).
-- Coarse 6×6 HOGs on brightness-invariant redness and blueness maps (900 each).
-
-**2. Center Features (5,351 dimensions)**
-
-- Automatic red-ring localization (`find_ring`) with a safe central fallback.
-- Unsigned (1,764) and signed 0°–360° (1,800) digit HOGs.
-- 3×3 morphological opening to suppress rain streaks.
-- Redness digit HOG (1,764).
-- A 23-dimensional exposure-invariant inner-disc block.
-
-**3. Triangle Features (3,564 dimensions)**
-
-- Unsigned (1,764) and signed (1,800) HOGs.
-- Extracted from a fixed triangle-interior crop.
-- Morphological opening to reduce noise.
-
-### Hierarchical SVM Cascade
-
-| Stage | Task                               | Classifier                                                                            | Features                             |
-| :---: | ---------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------ |
-| **1** | 7-class router                     | `AdditiveChi2Sampler` + balanced `LinearSVC` (`C=0.01`)                               | Global                               |
-| **2** | Speed Limit 20 vs. Speed Limit 30  | Balanced RBF-SVC (`C=10`), threshold `b2 = 0.25`                                      | Unsigned + signed digit HOGs         |
-| **3** | Speed Limit 30 vs. No Heavy Trucks | `StandardScaler` + balanced RBF-SVC (`C=10`, 12× disc weight) + 0.25 × Stage 1 margin | Digit HOG + redness digit HOG + disc |
-| **4** | Priority vs. Uneven Road           | Balanced RBF-SVC (`C=10`) + 0.25 × Stage 1 margin, threshold `b4 = -0.10`             | Triangle HOGs                        |
-
-### Pipeline Architecture
-
-```mermaid
-flowchart TB
-    A(["🖼️ Input Image"])
-    B["⚙️ Feature Extraction<br/>13,717-dimensional Descriptor<br/>Global · Center · Triangle"]
-    C{{"Stage 1 · 7-Class Router<br/>Additive Chi² + LinearSVC"}}
-
-    A --> B --> C
-
-    subgraph RED["🔴 RED SIGN BRANCH"]
-        direction TB
-        D["Stage 2 · Speed Classification<br/>20 vs 30<br/>RBF-SVC"]
-        E["Stage 3 · Truck Classification<br/>30 vs No Heavy Trucks<br/>RBF-SVC + Stage 1 Margin"]
-
-        C0(["0 · Speed Limit 20"])
-        C1(["1 · Speed Limit 30"])
-        C2(["2 · No Heavy Trucks"])
-
-        D -->|"0"| C0
-        D -->|"1"| E
-        E -->|"1"| C1
-        E -->|"2"| C2
-    end
-
-    subgraph TRI["🔺 TRIANGLE SIGN BRANCH"]
-        direction TB
-        F["Stage 4 · Triangle Classification<br/>Priority vs Uneven Road<br/>RBF-SVC + Stage 1 Margin"]
-
-        C3(["3 · Priority at Intersection"])
-        C6(["6 · Uneven Road"])
-
-        F -->|"3"| C3
-        F -->|"6"| C6
-    end
-
-    subgraph DIRECT["✅ DIRECT CLASSIFICATION"]
-        direction TB
-        C4(["4 · Go Straight"])
-        C5(["5 · STOP"])
-    end
-
-    C -->|"0 / 1"| D
-    C -->|"2"| E
-    C -->|"3 / 6"| F
-    C -->|"4"| C4
-    C -->|"5"| C5
-
-    classDef input fill:#172554,stroke:#3b82f6,color:#fff,stroke-width:2px
-    classDef feature fill:#e0e7ff,stroke:#6366f1,color:#312e81,stroke-width:2px
-    classDef router fill:#4338ca,stroke:#312e81,color:#fff,stroke-width:3px
-    classDef red fill:#fee2e2,stroke:#ef4444,color:#991b1b,stroke-width:2px
-    classDef amber fill:#fef3c7,stroke:#f59e0b,color:#92400e,stroke-width:2px
-    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:2px
-
-    class A input
-    class B feature
-    class C router
-    class D,E red
-    class F amber
-    class C0,C1,C2,C3,C4,C5,C6 output
-
-    style RED fill:#fff7f7,stroke:#ef4444,stroke-width:2px
-    style TRI fill:#fffbeb,stroke:#f59e0b,stroke-width:2px
-    style DIRECT fill:#f0fdf4,stroke:#16a34a,stroke-width:2px
-
-    linkStyle default stroke:#64748b,stroke-width:2px
-```
-
-## Training and Evaluation
-
-### Validation Strategy
-
-Validation uses **track-grouped 5-fold cross-validation** (`StratifiedGroupKFold(5)`) on the development tracks.
-
-This ensures that frames from the same track never appear in both training and validation folds, preventing data leakage.
-
-A separate hold-out set of tracks, listed in `holdout_tracks.json`, is never used for training or tuning.
-
-### Defect Augmentation
-
-Training augments each image with two additional copies produced using seven classical defect operators:
-
-1. Occlusion
-2. Rain streaks
-3. Glare
-4. Darkening
-5. Overexposure
-6. Blur
-7. Pixelation
-
-### Training Commands
-
-**Run 3-seed track-grouped CV, hold-out evaluation, and stress tests:**
-
-```bash
-python train.py --cv --seeds 3 --eval-holdout --stress
-```
-
-**Fit the final model on all tracks and save `model.zip`:**
-
-```bash
-python train.py --fit
-```
-
-> The training dataset is not included in this repository.
-
-## Repository Structure
+<details>
+<summary><b>Repository structure</b></summary>
 
 ```text
 .
-├── predict.py              # CLI inference (--input-dir, --output-csv)
-├── train.py                # Track-grouped CV, stress evaluation, model fitting
-├── features.py             # Color, ring/triangle crops, morphology and HOG extraction
-├── model.py                # Four-stage hierarchical SVM cascade
+├── predict.py              # Command-line prediction
+├── train.py                # Cross-validation, stress test, final fit
+├── features.py             # Color maps, crops, morphology and HOG
+├── model.py                # Four-stage SVM cascade
 ├── _model.py
-├── defect_aug.py           # 7-operator defect augmentation and stress suite
-├── holdout_tracks.json     # Frozen unseen hold-out split
+├── defect_aug.py           # The seven synthetic defects
+├── holdout_tracks.json     # Fixed hold-out split
 ├── holdout_log.txt
-├── model.zip               # Pre-trained model
-├── requirements.txt        # Pinned CPU-only Python 3.13 dependencies
-├── .gitignore
+├── model.zip               # Trained model
+├── requirements.txt        # Pinned dependencies
+├── assets/                 # README images
 └── README.md
 ```
 
-## Team
+</details>
 
-- Anne Omer
-- Ahmed Wagih
-- Alaa Tarek
-- Mohammed Ashraf
+## The Traffic Team 🚦
+
+The four people who kept the signs in line.
+
+<table align="center">
+  <tr>
+    <td align="center"><a href="https://github.com/AnneOmer05"><img src="https://github.com/AnneOmer05.png?size=240" width="180" alt="Anne Omer"></a></td>
+    <td align="center"><a href="https://github.com/Ahmed-WaGiiH"><img src="https://github.com/Ahmed-WaGiiH.png?size=240" width="180" alt="Ahmed Wagih"></a></td>
+    <td align="center"><a href="https://github.com/alaatarek319"><img src="https://github.com/alaatarek319.png?size=240" width="180" alt="Alaa Tarek"></a></td>
+    <td align="center"><a href="https://github.com/mahamad-elgohary"><img src="https://github.com/mahamad-elgohary.png?size=240" width="180" alt="Mohammed Ashraf"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Anne Omer</b></td>
+    <td align="center"><b>Ahmed Wagih</b></td>
+    <td align="center"><b>Alaa Tarek</b></td>
+    <td align="center"><b>Mohammed Ashraf</b></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/AnneOmer05">@AnneOmer05</a></td>
+    <td align="center"><a href="https://github.com/Ahmed-WaGiiH">@Ahmed-WaGiiH</a></td>
+    <td align="center"><a href="https://github.com/alaatarek319">@alaatarek319</a></td>
+    <td align="center"><a href="https://github.com/mahamad-elgohary">@mahamad-elgohary</a></td>
+  </tr>
+</table>
